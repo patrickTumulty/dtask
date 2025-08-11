@@ -1,5 +1,5 @@
+use core::task;
 use std::{
-    array,
     collections::HashMap,
     fs::{self},
     process::{Command, ExitCode},
@@ -7,10 +7,44 @@ use std::{
 
 use serde_json::Value;
 
+struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl Version {
+    const fn new(major: u32, minor: u32, patch: u32) -> Self {
+        return Version {
+            major,
+            minor,
+            patch,
+        };
+    }
+}
+
+const VERSION: Version = Version::new(0, 1, 0);
+
 struct Task {
     pub id: u32,
     pub name: String,
     pub command: String,
+}
+
+struct Arg {
+    pub arg_str: String,
+    pub description: String,
+    pub is_set: bool,
+}
+
+impl Arg {
+    fn new(arg: DTaskKeyword, desc: &str) -> Self {
+        Arg {
+            arg_str: arg.as_str().to_string(),
+            description: desc.to_string(),
+            is_set: false,
+        }
+    }
 }
 
 fn parse_tasks(tasks: &[Value]) -> HashMap<String, Task> {
@@ -47,26 +81,21 @@ struct TaskError {
 
 enum DTaskKeyword {
     Eval,
-    Evaluate,
     Help,
+    Version,
 }
 
 impl DTaskKeyword {
     fn as_str(&self) -> &'static str {
         match self {
             DTaskKeyword::Eval => "eval",
-            DTaskKeyword::Evaluate => "evaluate",
             DTaskKeyword::Help => "help",
+            DTaskKeyword::Version => "version",
         }
     }
 
     fn iter() -> impl Iterator<Item = DTaskKeyword> {
-        [
-            DTaskKeyword::Eval,
-            DTaskKeyword::Evaluate,
-            DTaskKeyword::Help,
-        ]
-        .into_iter()
+        [DTaskKeyword::Eval, DTaskKeyword::Help].into_iter()
     }
 
     fn is_keyword(word: &String) -> bool {
@@ -87,18 +116,18 @@ fn evaluate_tasks(task_map: &HashMap<String, Task>) -> Vec<TaskError> {
             task_command: task.command.clone(),
             error_messages: vec![],
         };
-        if task.command.is_empty() {
+        if task.name.is_empty() {
             task_error
                 .error_messages
-                .push("no \"command\" define".to_owned());
+                .push("no \"name\" define".to_owned());
         }
         if task.command.is_empty() {
             task_error
                 .error_messages
                 .push("no \"command\" define".to_owned());
         }
-        if DTaskKeyword::is_keyword(&task.command) {
-            let message = format!("use of protected keyword '{}'", task.command).to_string();
+        if DTaskKeyword::is_keyword(&task.name) {
+            let message = format!("use of protected keyword '{}'", task.name).to_string();
             task_error.error_messages.push(message);
         }
         if !task_error.error_messages.is_empty() {
@@ -131,18 +160,22 @@ fn remove_invalid_task_configs(tasks: &mut HashMap<String, Task>, errors: &Vec<T
 }
 
 fn main() -> ExitCode {
-    let mut evaluate = false;
-    // let mut dtask_action = false;
+    let mut help_arg = Arg::new(DTaskKeyword::Help, "Show help dialog");
+    let mut version_arg = Arg::new(DTaskKeyword::Version, "Show dtask version");
+    let mut eval_arg = Arg::new(DTaskKeyword::Eval, "Evaluation dev task configuration");
 
-    let args = std::env::args();
-    // if args.len() >= 2 {
-    //     args.for_each(|arg| {
-    //         if arg == DTaskKeyword::Eval.as_str() || arg == DTaskKeyword::Evaluate.as_str() {
-    //             evaluate = true;
-    //             dtask_action = true;
-    //         }
-    //     });
-    // }
+    let mut args = std::env::args();
+    for arg in &mut args {
+        if help_arg.arg_str == arg {
+            help_arg.is_set = true;
+        } else if eval_arg.arg_str == arg {
+            eval_arg.is_set = true;
+        } else if version_arg.arg_str == arg {
+            version_arg.is_set = true;
+        }
+    }
+
+    let dtask_args = [&help_arg, &version_arg, &eval_arg];
 
     let file_path = ".devtask.json";
     let content = fs::read_to_string(file_path);
@@ -163,10 +196,34 @@ fn main() -> ExitCode {
 
     let errors = evaluate_tasks(&task_map);
 
+    if eval_arg.is_set {
+        print_task_config_errors(errors);
+        return ExitCode::SUCCESS;
+    }
+
     remove_invalid_task_configs(&mut task_map, &errors);
 
-    if evaluate && !errors.is_empty() {
-        print_task_config_errors(errors);
+    if version_arg.is_set {
+        println!(
+            "dtask (v{}.{}.{})",
+            VERSION.major, VERSION.minor, VERSION.patch
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if help_arg.is_set {
+        println!(
+            "dtask (v{}.{}.{})",
+            VERSION.major, VERSION.minor, VERSION.patch
+        );
+        for arg in dtask_args {
+            println!("{:>10} : {}", arg.arg_str, arg.description);
+        }
+        println!("────────────────────────────────────");
+        for task in task_map.values() {
+            println!("{} : {:>10}", task.id, task.name);
+        }
+        return ExitCode::SUCCESS;
     }
 
     let mut return_code = ExitCode::SUCCESS;
@@ -182,10 +239,7 @@ fn main() -> ExitCode {
         if command.contains("'") {
             command = task.command.replace("'", "\"");
         }
-        let child = Command::new("sh")
-            .arg("-c")
-            .arg(command)
-            .spawn();
+        let child = Command::new("sh").arg("-c").arg(command).spawn();
 
         if child.is_err() {
             dtask_eprintln!("Error starting child process: {}", task.command);
@@ -197,7 +251,11 @@ fn main() -> ExitCode {
             return_code = ExitCode::FAILURE;
         }
 
-        println!("task '{}' exit with status {}", task.name, status.code().unwrap());
+        println!(
+            "task '{}' exit with status {}",
+            task.name,
+            status.code().unwrap()
+        );
     }
 
     return_code
